@@ -52,7 +52,35 @@ class TestDockerExecutor(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertFalse(result.success)
+    async def test_output_limit(self):
+        executor = DockerExecutor(max_output_bytes=1024)
 
+        result = await executor.execute(
+            "print('A' * 10000)"
+        )
+
+        self.assertFalse(result.success)
+        self.assertIn("Output exceeded", result.error)
+
+
+    async def test_code_length_limit(self):
+        executor = DockerExecutor(max_code_length=10)
+
+        result = await executor.execute(
+            "print('This is too long')"
+        )
+
+        self.assertFalse(result.success)
+        self.assertIn("maximum allowed length", result.error)
+
+
+    async def test_invalid_timeout(self):
+        executor = DockerExecutor(timeout=0)
+
+        result = await executor.execute("print('hello')")
+
+        self.assertFalse(result.success)
+        self.assertIn("Timeout", result.error)
 
 if __name__ == "__main__":
     unittest.main()

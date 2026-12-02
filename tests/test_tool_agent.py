@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 from agent.tool_agent import ToolAgent
 from execution.tools import ToolRegistry, CalculatorTool
+from execution.tools.python_executor import PythonExecutorTool
 
 
 class TestToolAgent(unittest.IsolatedAsyncioTestCase):
