@@ -5,7 +5,7 @@ from typing import Any
 
 from execution.tools.registry import ToolRegistry
 from agent.verifier import ExecutionVerifier
-
+from agent.task_verifier import TaskVerifier
 @dataclass
 class ToolAgentResult:
     """Final result of an agent execution."""
@@ -14,7 +14,7 @@ class ToolAgentResult:
     answer: str | None = None
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     error: str | None = None
-
+    verification: dict | None = None
 
 class ToolAgent:
     """
@@ -32,6 +32,7 @@ class ToolAgent:
         self.registry = registry
         self.max_tool_calls = max_tool_calls
         self.verifier = ExecutionVerifier()
+        self.task_verifier = TaskVerifier(llm)
     async def run(self, task: str) -> ToolAgentResult:
         """Execute a task using an LLM and available tools."""
 
@@ -81,10 +82,31 @@ class ToolAgent:
                         error="LLM returned an empty final answer.",
                     )
 
+                try:
+                    report = await self.task_verifier.verify(
+                        task=task,
+                        answer=answer,
+                        execution_history=executed_tools,
+                    )
+                except Exception as exc:
+                    return ToolAgentResult(
+                        success=False,
+                        answer=answer,
+                        tool_calls=executed_tools,
+                        error=f"Task verification error: {exc}",
+                    )
+
                 return ToolAgentResult(
-                    success=True,
+                    success=report.passed,
                     answer=answer,
                     tool_calls=executed_tools,
+                    error=None if report.passed else report.reasoning,
+                    verification={
+                        "passed": report.passed,
+                        "confidence": report.confidence,
+                        "reasoning": report.reasoning,
+                        "unmet_requirements": report.unmet_requirements,
+                    },
                 )
 
             if decision_type == "tool_call":
