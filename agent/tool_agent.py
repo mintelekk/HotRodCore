@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from execution.tools.registry import ToolRegistry
-
+from agent.verifier import ExecutionVerifier
 
 @dataclass
 class ToolAgentResult:
@@ -31,7 +31,7 @@ class ToolAgent:
         self.llm = llm
         self.registry = registry
         self.max_tool_calls = max_tool_calls
-
+        self.verifier = ExecutionVerifier()
     async def run(self, task: str) -> ToolAgentResult:
         """Execute a task using an LLM and available tools."""
 
@@ -104,15 +104,21 @@ class ToolAgent:
 
                 result = await self.registry.execute(name, arguments)
 
+                verification = self.verifier.verify(result)
+
                 tool_record = {
                     "name": name,
                     "arguments": arguments,
                     "result": result.to_dict(),
+                    "verification": {
+                        "passed": verification.passed,
+                        "checks": verification.checks,
+                        "failures": verification.failures,
+                    },
                 }
 
                 executed_tools.append(tool_record)
                 history.append(tool_record)
-
             else:
                 return ToolAgentResult(
                     success=False,
