@@ -1,4 +1,6 @@
-# TaskCore
+
+**TaskCore**
+**The central engine behind autonomous work**
 
 TaskCore is a hybrid autonomous AI agent designed to discover, evaluate, plan, and eventually execute real-world tasks with minimal human intervention. Its goal is to function as a general-purpose AI worker capable of handling research, data analysis, document processing, writing, software development, web automation, and API integrations. The platform supports two complementary workflows: discovering paid opportunities through task marketplaces and providing AI-powered services directly to customers.
 
