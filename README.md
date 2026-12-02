@@ -1,6 +1,6 @@
 
 ## **HotRodCore**
-<img width="1400" height="969" alt="HotRod" src="https://github.com/user-attachments/assets/c015f7c2-dcff-4581-8acd-7e7a9eded1b7" />
+<img width="400" height="400" alt="HotRod" src="https://github.com/user-attachments/assets/c015f7c2-dcff-4581-8acd-7e7a9eded1b7" />
 
 **Like a hot rod engine behind autonomous work**
 
