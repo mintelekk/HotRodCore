@@ -3,14 +3,14 @@ import asyncio
 from agent.models.local_llm import LocalLLM
 from agent.tool_agent import ToolAgent
 from execution.tools import ToolRegistry, CalculatorTool
-
+from execution.tools.python_executor import PythonExecutorTool
 
 async def main():
     llm = LocalLLM(model="qwen3.5:4b")
 
     registry = ToolRegistry()
     registry.register(CalculatorTool())
-
+    registry.register(PythonExecutorTool())
     agent = ToolAgent(
         llm=llm,
         registry=registry,
@@ -18,7 +18,8 @@ async def main():
     )
 
     result = await agent.run(
-        "Calculate 125 multiplied by 8, then explain the result."
+        "Use Python to generate the first 15 Fibonacci numbers. "
+        "Print the resulting list and explain the output."
     )
 
     print("\nSUCCESS:", result.success)
