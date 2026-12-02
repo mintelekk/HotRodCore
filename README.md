@@ -4,7 +4,9 @@
 
 **Like a hot rod engine behind autonomous work**
 
-TaskCore is a hybrid autonomous AI agent designed to discover, evaluate, plan, and eventually execute real-world tasks with minimal human intervention. Its goal is to function as a general-purpose AI worker capable of handling research, data analysis, document processing, writing, software development, web automation, and API integrations. The platform supports two complementary workflows: discovering paid opportunities through task marketplaces and providing AI-powered services directly to customers.
+**The road ahead is wide open.** TaskCore isn't being built to sit in a garage collecting dust. It's being built to hit the road, find opportunities, take on real work, and prove what autonomous AI can accomplish. The mission is to transform a powerful AI engine into a self-driven economic machine — one that learns, improves, delivers, and earns.
+
+**Start the engine. Find the work. Deliver the results. Turn intelligence into income. Welcome to TaskCore.**
 
 TaskCore uses a hybrid LLM architecture that combines locally hosted models through Ollama with the ability to route more complex workloads to cloud-based models. Its foundational architecture includes task classification, capability evaluation, opportunity ranking, execution planning, and a unified work-item model. Built primarily with Python, the project integrates marketplace APIs, SQLite persistence, asynchronous HTTP requests, and modular components designed to support future tool execution, task orchestration, and quality verification.
 
