@@ -6,7 +6,7 @@ from typing import Any
 
 @dataclass
 class ToolResult:
-    """Standardized result returned by a TaskCore tool."""
+    """Standardized result returned by a HotRodCore tool."""
 
     success: bool
     output: Any = None
@@ -30,7 +30,7 @@ class ToolResult:
 
 
 class BaseTool(ABC):
-    """Abstract interface for all TaskCore execution tools."""
+    """Abstract interface for all HotRodCore execution tools."""
 
     @property
     @abstractmethod

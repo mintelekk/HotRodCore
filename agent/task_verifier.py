@@ -48,7 +48,7 @@ class TaskVerifier:
 
     def _build_prompt(self, task, answer, execution_history):
         return f"""
-You are TaskCore's task verification system.
+You are HotRodCore's task verification system.
 
 Determine whether the agent actually completed the user's task.
 

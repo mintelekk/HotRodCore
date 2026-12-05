@@ -1,6 +1,7 @@
 from agent.capabilities import CapabilityRegistry
 import argparse
 import asyncio
+import json
 import logging
 
 import httpx
@@ -9,7 +10,14 @@ from marketplaces.taskmarket import TaskmarketAdapter
 from agent.evaluator import TaskEvaluator
 from agent.llm_client import LLMClient
 from agent.ranker import OpportunityRanker
+from agent.models.local_llm import LocalLLM
+from agent.task_runner import PersistentTaskRunner
+from agent.tool_agent import ToolAgent
+from agent.marketplace_worker import MarketplaceWorker, NETWORK_CHAIN_IDS
 from database.database import TaskDatabase
+from execution.tools import CalculatorTool, ToolRegistry
+from execution.tools.python_executor import PythonExecutorTool
+from marketplaces.taskmarket_cli import TaskmarketCLI, SUPPORTED_NETWORKS
 
 
 logging.basicConfig(
@@ -20,11 +28,19 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def canonical_platform(platform):
+    """Normalize known platform names to the values stored in the database."""
+    if platform.strip().lower() == "taskmarket":
+        return "Taskmarket"
+    return platform
+
+
 class DeveloperOrchestrator:
     """Coordinates marketplace discovery, evaluation, and ranking."""
 
-    def __init__(self):
-        self.marketplace = TaskmarketAdapter()
+    def __init__(self, network=None):
+        chain_id = NETWORK_CHAIN_IDS.get(network) if network else None
+        self.marketplace = TaskmarketAdapter(chain_id=chain_id)
         self.evaluator = TaskEvaluator()
         self.llm_client = LLMClient(timeout=300)
         self.ranker = OpportunityRanker()
@@ -145,6 +161,21 @@ class DeveloperOrchestrator:
             results,
             fresh_rankings,
         )
+        for task in results:
+            key = (task["platform"], task["task_id"])
+            if key not in fresh_rankings:
+                continue
+            ranking = fresh_rankings[key]
+            task["recommended"] = bool(
+                ranking is not None and ranking.recommended
+            )
+            task["technical_fit"] = bool(
+                ranking is not None and ranking.technical_fit
+            )
+            task["combined_score"] = (
+                ranking.combined_score if ranking is not None else None
+            )
+        return results
 
     @staticmethod
     def display_results(tasks, fresh_rankings=None):
@@ -270,8 +301,7 @@ class DeveloperOrchestrator:
         print(f"Total evaluated tasks: {len(tasks)}")
 
         print(
-            "No tasks have been automatically accepted, "
-            "bid on, or submitted."
+            "Discovery and ranking are complete; no marketplace action was taken."
         )
 
         print("=" * 70)
@@ -289,15 +319,249 @@ async def main():
         help="Maximum number of marketplace tasks to retrieve",
     )
 
+    task_actions = parser.add_mutually_exclusive_group()
+    task_actions.add_argument(
+        "--approve-task",
+        nargs=2,
+        metavar=("PLATFORM", "TASK_ID"),
+        help="Approve a saved task for local agent execution",
+    )
+    task_actions.add_argument(
+        "--execute-task",
+        nargs=2,
+        metavar=("PLATFORM", "TASK_ID"),
+        help="Execute an already approved task and save its deliverable",
+    )
+    task_actions.add_argument(
+        "--task-history",
+        nargs=2,
+        metavar=("PLATFORM", "TASK_ID"),
+        help="Show saved execution attempts, logs, checks, and deliverables",
+    )
+    task_actions.add_argument(
+        "--auto-work",
+        action="store_true",
+        help="Find and complete up to --max-auto-tasks qualifying Taskmarket jobs",
+    )
+    parser.add_argument(
+        "--continuous",
+        action="store_true",
+        help="Run automatic work in repeated cycles until stopped with Ctrl+C",
+    )
+
+    parser.add_argument(
+        "--network",
+        choices=sorted(SUPPORTED_NETWORKS),
+        help="Taskmarket network for wallet commands",
+    )
+    parser.add_argument(
+        "--minimum-reward",
+        type=float,
+        default=5.0,
+        help="Minimum token reward for --auto-work (default: 5)",
+    )
+    parser.add_argument(
+        "--max-auto-tasks",
+        type=int,
+        default=1,
+        help="Maximum jobs to claim and submit in one --auto-work run",
+    )
+    parser.add_argument(
+        "--poll-interval",
+        type=int,
+        default=900,
+        help="Seconds between discovery cycles in --continuous mode (default: 900)",
+    )
+    wallet_actions = parser.add_mutually_exclusive_group()
+    wallet_actions.add_argument(
+        "--wallet-balance",
+        action="store_true",
+        help="Show the Taskmarket wallet balance",
+    )
+    wallet_actions.add_argument(
+        "--withdrawal-address",
+        action="store_true",
+        help="Show the registered payout destination",
+    )
+    wallet_actions.add_argument(
+        "--set-withdrawal-address",
+        metavar="ADDRESS",
+        help="Set the one-time payout destination for this network",
+    )
+    wallet_actions.add_argument(
+        "--withdraw",
+        metavar="AMOUNT",
+        help="Transfer tokens to the registered payout destination",
+    )
+
     args = parser.parse_args()
 
     if args.limit < 1:
         parser.error("--limit must be at least 1")
+    if args.minimum_reward < 0:
+        parser.error("--minimum-reward cannot be negative")
+    if args.max_auto_tasks < 1:
+        parser.error("--max-auto-tasks must be at least 1")
+    if args.poll_interval < 30:
+        parser.error("--poll-interval must be at least 30 seconds")
+    if args.continuous and not args.network:
+        parser.error("--continuous requires --network")
+    if args.continuous and any((
+        args.approve_task,
+        args.execute_task,
+        args.task_history,
+    )):
+        parser.error("--continuous can only be combined with --auto-work")
 
-    orchestrator = DeveloperOrchestrator()
+    wallet_action_requested = any((
+        args.wallet_balance,
+        args.withdrawal_address,
+        args.set_withdrawal_address,
+        args.withdraw,
+    ))
+    task_action_requested = any((
+        args.approve_task,
+        args.execute_task,
+        args.task_history,
+        args.auto_work,
+        args.continuous,
+    ))
+    if wallet_action_requested and task_action_requested:
+        parser.error("Choose either a task action or a wallet action")
+    if wallet_action_requested and not args.network:
+        parser.error("Wallet actions require --network")
+    if args.auto_work and not args.network:
+        parser.error("--auto-work requires --network")
 
     try:
-        await orchestrator.run(args.limit)
+        if wallet_action_requested:
+            wallet = TaskmarketCLI(args.network)
+            if args.wallet_balance:
+                data = wallet.wallet_balance()
+            elif args.withdrawal_address:
+                data = wallet.withdrawal_address()
+            elif args.set_withdrawal_address:
+                data = wallet.set_withdrawal_address(
+                    args.set_withdrawal_address
+                )
+                print(
+                    "Taskmarket shows the account recovery code only once. "
+                    "Save it securely before closing this output."
+                )
+            else:
+                data = wallet.withdraw(args.withdraw)
+            print(json.dumps(data, indent=2))
+            return
+
+        if args.auto_work or args.continuous:
+            orchestrator = DeveloperOrchestrator(network=args.network)
+            registry = ToolRegistry()
+            registry.register(CalculatorTool())
+            registry.register(PythonExecutorTool())
+            agent = ToolAgent(LocalLLM(), registry)
+            database = TaskDatabase()
+            runner = PersistentTaskRunner(agent, database)
+            worker = MarketplaceWorker(
+                marketplace_cli=TaskmarketCLI(args.network),
+                task_runner=runner,
+                database=database,
+                output_dir="deliverables",
+            )
+            cycle = 0
+            try:
+                while True:
+                    cycle += 1
+                    logger.info("Starting auto-work cycle %s", cycle)
+                    try:
+                        candidates = await orchestrator.run(args.limit)
+                        candidates = [
+                            task for task in candidates
+                            if task.get("recommended")
+                            and task.get("technical_fit")
+                            and task.get("combined_score", 0) >= 70
+                            and task.get("reward") is not None
+                            and float(task["reward"]) >= args.minimum_reward
+                        ]
+                        candidates.sort(
+                            key=lambda task: task.get("combined_score") or 0,
+                            reverse=True,
+                        )
+                        candidates = candidates[:args.max_auto_tasks]
+                        outcomes = []
+                        for task in candidates:
+                            outcomes.append(await worker.complete(
+                                task["task_id"],
+                                minimum_reward=args.minimum_reward,
+                            ))
+                        print(json.dumps({
+                            "cycle": cycle,
+                            "status": "processed" if outcomes else "no_eligible_tasks",
+                            "outcomes": outcomes,
+                        }, indent=2, default=str), flush=True)
+                    except Exception:
+                        logger.exception("Auto-work cycle %s failed", cycle)
+                    if not args.continuous:
+                        break
+                    logger.info(
+                        "Next discovery cycle in %s seconds; press Ctrl+C to stop",
+                        args.poll_interval,
+                    )
+                    await asyncio.sleep(args.poll_interval)
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                logger.info("Continuous auto-work stopped by user")
+            return
+
+        if args.approve_task:
+            platform, task_id = args.approve_task
+            platform = canonical_platform(platform)
+            database = TaskDatabase()
+            if database.get_task(platform, task_id) is None:
+                if platform == "Taskmarket":
+                    try:
+                        task = await TaskmarketAdapter().get_task(task_id)
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code != 404:
+                            raise
+                        task = None
+                    if task is not None:
+                        database.save_task(task)
+                if database.get_task(platform, task_id) is None:
+                    parser.error(
+                        f"Taskmarket task not found: {task_id}. "
+                        "Check the task ID and confirm it is still available."
+                    )
+            database.update_status(platform, task_id, "approved")
+            print(
+                f"Approved {platform}/{task_id} for local agent execution. "
+                "This does not accept the task on the marketplace."
+            )
+            return
+
+        if args.execute_task:
+            platform, task_id = args.execute_task
+            platform = canonical_platform(platform)
+            registry = ToolRegistry()
+            registry.register(CalculatorTool())
+            registry.register(PythonExecutorTool())
+            agent = ToolAgent(LocalLLM(), registry)
+            runner = PersistentTaskRunner(agent, TaskDatabase())
+            result = await runner.run(platform, task_id)
+            print(json.dumps({
+                "success": result.success,
+                "answer": result.answer,
+                "error": result.error,
+                "verification": result.verification,
+            }, indent=2, default=str))
+            return
+
+        if args.task_history:
+            platform, task_id = args.task_history
+            platform = canonical_platform(platform)
+            history = TaskDatabase().list_executions(platform, task_id)
+            print(json.dumps(history, indent=2, default=str))
+            return
+
+        await DeveloperOrchestrator().run(args.limit)
 
     except httpx.HTTPError:
         logger.exception("Marketplace API request failed")

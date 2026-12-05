@@ -12,8 +12,9 @@ class TaskmarketAdapter(MarketplaceAdapter):
 
     BASE_URL = "https://api.taskmarket.dev"
 
-    def __init__(self, limit: int = 20):
+    def __init__(self, limit: int = 20, chain_id: int | None = None):
         self.limit = limit
+        self.chain_id = chain_id
 
     @property
     def platform(self) -> str:
@@ -68,6 +69,8 @@ class TaskmarketAdapter(MarketplaceAdapter):
             "limit": self.limit,
             "sort": "reward_desc",
         }
+        if self.chain_id is not None:
+            params["chainId"] = self.chain_id
 
         async with httpx.AsyncClient(timeout=20) as client:
             response = await client.get(

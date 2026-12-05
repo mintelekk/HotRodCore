@@ -80,7 +80,7 @@ class DockerExecutor:
                 error="Timeout must be greater than zero.",
             )
 
-        container_name = f"taskcore-{uuid.uuid4().hex[:12]}"
+        container_name = f"hotrodcore-{uuid.uuid4().hex[:12]}"
 
         command = [
             "docker", "run",

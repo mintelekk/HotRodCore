@@ -110,6 +110,55 @@ class TaskDatabase:
                             f"{column} {definition}"
                         )
 
+                # Keep execution history separate from marketplace task data
+                # so retries never overwrite earlier attempts.
+                connection.executescript("""
+                    CREATE TABLE IF NOT EXISTS task_executions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        task_row_id INTEGER NOT NULL REFERENCES tasks(id),
+                        attempt_number INTEGER NOT NULL,
+                        status TEXT NOT NULL CHECK (
+                            status IN ('running', 'succeeded', 'failed')
+                        ),
+                        started_at TEXT NOT NULL,
+                        finished_at TEXT,
+                        result TEXT,
+                        error TEXT,
+                        UNIQUE(task_row_id, attempt_number)
+                    );
+                    CREATE TABLE IF NOT EXISTS tool_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        execution_id INTEGER NOT NULL REFERENCES task_executions(id),
+                        tool_name TEXT NOT NULL,
+                        input TEXT,
+                        output TEXT,
+                        succeeded INTEGER NOT NULL,
+                        error TEXT,
+                        duration_ms INTEGER,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS verification_reports (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        execution_id INTEGER NOT NULL UNIQUE
+                            REFERENCES task_executions(id),
+                        passed INTEGER NOT NULL,
+                        confidence REAL NOT NULL,
+                        reasoning TEXT NOT NULL,
+                        unmet_requirements TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS deliverables (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        execution_id INTEGER NOT NULL REFERENCES task_executions(id),
+                        name TEXT NOT NULL,
+                        path TEXT,
+                        content TEXT,
+                        content_type TEXT,
+                        created_at TEXT NOT NULL,
+                        CHECK (path IS NOT NULL OR content IS NOT NULL)
+                    );
+                """)
+
     def save_task(self, task):
         """Insert a task or update its marketplace information."""
 
@@ -265,6 +314,223 @@ class TaskDatabase:
                 ))
 
                 return cursor.rowcount > 0
+
+    def start_execution(self, platform, task_id):
+        """Start a durable execution attempt and return its database ID."""
+        now = self.now()
+        with closing(self.connect()) as connection:
+            with connection:
+                task = connection.execute("""
+                    SELECT id, status FROM tasks
+                    WHERE platform = ? AND task_id = ?
+                """, (platform, task_id)).fetchone()
+                if task is None:
+                    raise ValueError(f"Task not found: {platform}/{task_id}")
+                if task["status"] not in ("approved", "failed"):
+                    raise ValueError(
+                        "A task must be approved before execution; "
+                        f"current status is {task['status']}"
+                    )
+                active = connection.execute("""
+                    SELECT 1 FROM task_executions
+                    WHERE task_row_id = ? AND status = 'running'
+                """, (task["id"],)).fetchone()
+                if active is not None:
+                    raise ValueError(
+                        "Task already has a running attempt: "
+                        f"{platform}/{task_id}"
+                    )
+                attempt = connection.execute("""
+                    SELECT COALESCE(MAX(attempt_number), 0) + 1
+                    FROM task_executions WHERE task_row_id = ?
+                """, (task["id"],)).fetchone()[0]
+                cursor = connection.execute("""
+                    INSERT INTO task_executions (
+                        task_row_id, attempt_number, status, started_at
+                    ) VALUES (?, ?, 'running', ?)
+                """, (task["id"], attempt, now))
+                connection.execute("""
+                    UPDATE tasks SET status = 'in_progress', updated_at = ?
+                    WHERE id = ?
+                """, (now, task["id"]))
+                return cursor.lastrowid
+
+    def finish_execution(self, execution_id, succeeded, result=None, error=None):
+        """Close an attempt once; failed attempts can be retried separately."""
+        if not isinstance(succeeded, bool):
+            raise ValueError("succeeded must be a boolean")
+        now = self.now()
+        with closing(self.connect()) as connection:
+            with connection:
+                cursor = connection.execute("""
+                    UPDATE task_executions
+                    SET status = ?, finished_at = ?, result = ?, error = ?
+                    WHERE id = ? AND status = 'running'
+                """, (
+                    "succeeded" if succeeded else "failed", now,
+                    self._serialize(result), error, execution_id,
+                ))
+                if cursor.rowcount == 0:
+                    raise ValueError(f"Running execution not found: {execution_id}")
+                if not succeeded:
+                    connection.execute("""
+                        UPDATE tasks SET status = 'failed', updated_at = ?
+                        WHERE id = (
+                            SELECT task_row_id FROM task_executions WHERE id = ?
+                        )
+                    """, (now, execution_id))
+
+    def record_tool_log(
+        self, execution_id, tool_name, input_data=None, output=None,
+        succeeded=True, error=None, duration_ms=None,
+    ):
+        """Record a tool call, including failures, under an execution attempt."""
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            raise ValueError("tool_name must be a non-empty string")
+        with closing(self.connect()) as connection:
+            with connection:
+                exists = connection.execute(
+                    "SELECT 1 FROM task_executions WHERE id = ?", (execution_id,)
+                ).fetchone()
+                if exists is None:
+                    raise ValueError(f"Execution not found: {execution_id}")
+                cursor = connection.execute("""
+                    INSERT INTO tool_logs (
+                        execution_id, tool_name, input, output, succeeded,
+                        error, duration_ms, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    execution_id, tool_name.strip(), self._serialize(input_data),
+                    self._serialize(output), int(bool(succeeded)), error,
+                    duration_ms, self.now(),
+                ))
+                return cursor.lastrowid
+
+    def record_verification(self, execution_id, report):
+        """Persist a task quality report for an execution attempt."""
+        def value(name, default=None):
+            if hasattr(report, name):
+                return getattr(report, name)
+            return report.get(name, default)
+
+        passed = value("passed")
+        confidence = value("confidence")
+        reasoning = value("reasoning", "")
+        unmet = value("unmet_requirements", [])
+        if not isinstance(passed, bool):
+            raise ValueError("Verification passed must be a boolean")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0 <= confidence <= 1
+        ):
+            raise ValueError(
+                "Verification confidence must be between 0 and 1"
+            )
+        if not isinstance(reasoning, str) or not isinstance(unmet, list):
+            raise ValueError("Verification reasoning and unmet requirements are invalid")
+        with closing(self.connect()) as connection:
+            with connection:
+                exists = connection.execute(
+                    "SELECT 1 FROM task_executions WHERE id = ?", (execution_id,)
+                ).fetchone()
+                if exists is None:
+                    raise ValueError(f"Execution not found: {execution_id}")
+                cursor = connection.execute("""
+                    INSERT INTO verification_reports (
+                        execution_id, passed, confidence, reasoning,
+                        unmet_requirements, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    execution_id, int(passed), float(confidence), reasoning,
+                    json.dumps(unmet), self.now(),
+                ))
+                return cursor.lastrowid
+
+    def save_deliverable(
+        self, execution_id, name, path=None, content=None, content_type=None,
+    ):
+        """Attach a generated file or text artifact to an execution."""
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name must be a non-empty string")
+        if path is None and content is None:
+            raise ValueError("A deliverable needs a path or content")
+        with closing(self.connect()) as connection:
+            with connection:
+                exists = connection.execute(
+                    "SELECT 1 FROM task_executions WHERE id = ?", (execution_id,)
+                ).fetchone()
+                if exists is None:
+                    raise ValueError(f"Execution not found: {execution_id}")
+                cursor = connection.execute("""
+                    INSERT INTO deliverables (
+                        execution_id, name, path, content, content_type, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    execution_id, name.strip(), path, content, content_type,
+                    self.now(),
+                ))
+                return cursor.lastrowid
+
+    def list_executions(self, platform, task_id):
+        """Return attempts chronologically with tool logs and artifacts."""
+        with closing(self.connect()) as connection:
+            rows = connection.execute("""
+                SELECT e.* FROM task_executions e
+                JOIN tasks t ON t.id = e.task_row_id
+                WHERE t.platform = ? AND t.task_id = ?
+                ORDER BY e.attempt_number
+            """, (platform, task_id)).fetchall()
+            executions = []
+            for row in rows:
+                execution = dict(row)
+                execution["result"] = self._deserialize(execution["result"])
+                logs = connection.execute("""
+                    SELECT * FROM tool_logs WHERE execution_id = ? ORDER BY id
+                """, (row["id"],)).fetchall()
+                execution["tool_logs"] = [
+                    self._decode_json_columns(dict(log), ("input", "output"))
+                    for log in logs
+                ]
+                report = connection.execute("""
+                    SELECT * FROM verification_reports WHERE execution_id = ?
+                """, (row["id"],)).fetchone()
+                if report is not None:
+                    verification = dict(report)
+                    verification["passed"] = bool(verification["passed"])
+                    verification["unmet_requirements"] = json.loads(
+                        verification["unmet_requirements"]
+                    )
+                    execution["verification"] = verification
+                else:
+                    execution["verification"] = None
+                items = connection.execute("""
+                    SELECT * FROM deliverables WHERE execution_id = ? ORDER BY id
+                """, (row["id"],)).fetchall()
+                execution["deliverables"] = [dict(item) for item in items]
+                executions.append(execution)
+        return executions
+
+    @staticmethod
+    def _serialize(value):
+        if value is None or isinstance(value, str):
+            return value
+        return json.dumps(value, default=str)
+
+    @staticmethod
+    def _deserialize(value):
+        if value is None:
+            return None
+        try:
+            return json.loads(value)
+        except (TypeError, json.JSONDecodeError):
+            return value
+
+    @classmethod
+    def _decode_json_columns(cls, row, fields):
+        for field in fields:
+            row[field] = cls._deserialize(row[field])
+        return row
 
     def get_task(self, platform, task_id):
         """Retrieve one task."""

@@ -66,16 +66,17 @@ class CapabilityRegistry:
             ],
 
             integrations=[
-                "Taskmarket read-only API",
+                "Taskmarket discovery API and official CLI for worker actions",
                 "Ollama API",
             ],
 
             limitations=[
-                "Docker is installed but task execution is not integrated",
+                "Automatic Taskmarket execution supports Bounty and unstaked Claim tasks",
+                "Automatic execution skips paid actions, task hooks, and evaluators",
+                "Marketplace deliverables are limited to verified text answers",
                 "OpenClaw coding-agent workflow is not implemented",
                 "No automated code testing pipeline yet",
-                "No autonomous task submission",
-                "No payment or transaction integration",
+                "No automatic payout withdrawal; transfers use explicit wallet commands",
                 "Complex tasks may exceed local model capabilities",
             ],
         )

@@ -5,7 +5,7 @@ from execution.tools.base import BaseTool, ToolResult
 
 
 class ToolRegistry:
-    """Manages the tools available to the TaskCore agent."""
+    """Manages the tools available to the HotRodCore agent."""
 
     def __init__(self):
         self._tools: dict[str, BaseTool] = {}
