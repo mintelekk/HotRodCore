@@ -15,7 +15,14 @@ from agent.task_runner import PersistentTaskRunner
 from agent.tool_agent import ToolAgent
 from agent.marketplace_worker import MarketplaceWorker, NETWORK_CHAIN_IDS
 from database.database import TaskDatabase
-from execution.tools import CalculatorTool, ToolRegistry
+from execution.tools import (
+    CalculatorTool,
+    FetchSourceTool,
+    ImageGenerationTool,
+    PublishContentTool,
+    ToolRegistry,
+    WebResearchTool,
+)
 from execution.tools.python_executor import PythonExecutorTool
 from marketplaces.taskmarket_cli import TaskmarketCLI, SUPPORTED_NETWORKS
 
@@ -33,6 +40,20 @@ def canonical_platform(platform):
     if platform.strip().lower() == "taskmarket":
         return "Taskmarket"
     return platform
+
+
+def build_tool_registry():
+    registry = ToolRegistry()
+    for tool in (
+        CalculatorTool(),
+        PythonExecutorTool(),
+        WebResearchTool(),
+        FetchSourceTool(),
+        ImageGenerationTool(),
+        PublishContentTool(),
+    ):
+        registry.register(tool)
+    return registry
 
 
 class DeveloperOrchestrator:
@@ -455,9 +476,7 @@ async def main():
 
         if args.auto_work or args.continuous:
             orchestrator = DeveloperOrchestrator(network=args.network)
-            registry = ToolRegistry()
-            registry.register(CalculatorTool())
-            registry.register(PythonExecutorTool())
+            registry = build_tool_registry()
             agent = ToolAgent(LocalLLM(), registry)
             database = TaskDatabase()
             runner = PersistentTaskRunner(agent, database)
@@ -540,9 +559,7 @@ async def main():
         if args.execute_task:
             platform, task_id = args.execute_task
             platform = canonical_platform(platform)
-            registry = ToolRegistry()
-            registry.register(CalculatorTool())
-            registry.register(PythonExecutorTool())
+            registry = build_tool_registry()
             agent = ToolAgent(LocalLLM(), registry)
             runner = PersistentTaskRunner(agent, TaskDatabase())
             result = await runner.run(platform, task_id)

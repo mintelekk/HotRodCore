@@ -54,3 +54,28 @@ python main.py --network base --withdraw 5
 ```
 
 Set the exchange deposit address that matches the selected network and token. The destination is one-time per network. Taskmarket returns an account recovery code only once when setting it; save the code securely. A withdrawal sends funds only to that registered destination. Check the address and network before setting it, and check the balance before withdrawing.
+
+## Research, images, and publishing
+
+HotRodCore includes tools for Brave web search, public source-page retrieval, OpenAI image generation/editing from a prompt or reference image URL, and platform-formatted content drafts. These network-backed services need their own API credentials. Brave Search and OpenAI image requests require `HOTRODCORE_ALLOW_PAID_APIS=1` as well as `BRAVE_SEARCH_API_KEY` and `OPENAI_API_KEY`; API usage may incur charges. Reference image URLs are sent to the OpenAI Images API for editing.
+
+DEV.to, X, and Bluesky publishing tools are available when their account credentials are configured. The tool saves a local draft by default. A task must explicitly request publication, and `HOTRODCORE_ALLOW_PUBLICATION=1` must be set before it can create a public post. Credentials are read from the process environment and must never be committed or pasted into chat:
+
+```bash
+export BRAVE_SEARCH_API_KEY="your-key"
+export OPENAI_API_KEY="your-key"
+export HOTRODCORE_ALLOW_PAID_APIS=1
+
+# Set only the account credentials you use
+export DEVTO_API_KEY="your-key"
+export X_USER_ACCESS_TOKEN="user-scoped-token"
+export BSKY_HANDLE="your.handle"
+export BSKY_APP_PASSWORD="your-app-password"
+
+# Explicitly opt in to public posts on supported platforms
+export HOTRODCORE_ALLOW_PUBLICATION=1
+```
+
+The tool writes drafts under `deliverables/social-drafts/` and generated assets under `deliverables/assets/`. X and Bluesky posts can attach a generated image from that assets directory; DEV.to cover images must be supplied as a public HTTPS `image_url`. The X user token needs posting scopes (and media-write scope for image uploads); X may charge for API requests.
+
+Medium is draft-only. Medium says it no longer issues new API integration tokens, and its API terms prohibit posting automatically generated content. HotRodCore saves a Medium-formatted Markdown draft for manual review and publication instead of using browser automation or the discontinued API. See [Medium API availability](https://help.medium.com/hc/en-us/articles/213480228-API-Importing) and [Medium API terms](https://help.medium.com/hc/en-us/articles/214151487-Medium-API-Terms-of-Use).
