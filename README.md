@@ -1,12 +1,13 @@
-
 ## **HotRodCore**
+<img width="400" height="400" alt="HotRod" src="https://github.com/user-attachments/assets/c015f7c2-dcff-4581-8acd-7e7a9eded1b7" />
+
 **Like a hot rod engine behind autonomous work**
 
-HotRodCore is a hybrid autonomous AI agent designed to discover, evaluate, plan, and eventually execute real-world tasks with minimal human intervention. Its goal is to function as a general-purpose AI worker capable of handling research, data analysis, document processing, writing, software development, web automation, and API integrations. The platform supports two complementary workflows: discovering paid opportunities through task marketplaces and providing AI-powered services directly to customers.
+**The road ahead is wide open.** HotRodCore isn't being built to sit in a garage collecting dust. It's being built to hit the road, find opportunities, take on real work, and prove what autonomous AI can accomplish. The mission is to transform a powerful AI engine into a self-driven economic machine — one that learns, improves, delivers, and earns.
 
-HotRodCore uses a hybrid LLM architecture that combines locally hosted models through Ollama with the ability to route more complex workloads to cloud-based models. Its foundational architecture includes task classification, capability evaluation, opportunity ranking, execution planning, and a unified work-item model. Built primarily with Python, the project integrates marketplace APIs, SQLite persistence, asynchronous HTTP requests, and modular components designed to support future tool execution, task orchestration, and quality verification.
+**Start the engine. Find the work. Deliver the results. Turn intelligence into income. Welcome to HotRodCore.**
 
-The long-term vision is to develop HotRodCore into a reliable autonomous AI worker that can independently break down assignments, use tools, execute workflows, validate deliverables, and prepare completed work for customer submission. Human approval will remain an important part of the system for consequential actions such as accepting jobs, submitting deliverables, and handling payments. The project is under active development, with an emphasis on modular architecture, security, reliability, and practical real-world task completion.
+HotRodCore is a hybrid autonomous AI agent designed to discover, evaluate, plan, and execute real-world tasks. It combines locally hosted Ollama models, marketplace APIs, SQLite persistence, task ranking, execution tools, and verification. Current automatic marketplace work is limited to supported Taskmarket text deliverables; earnings are not guaranteed, and a submission is not payment until accepted or settled.
 
 ## Persistent task execution
 
@@ -38,7 +39,7 @@ python main.py --continuous --network base --limit 30 --minimum-reward 5 --poll-
 
 Each answer gets up to two revision attempts when verification identifies gaps. The agent submits only an answer that passes verification. Continuous mode keeps scanning after an empty cycle; it does not run as a background service.
 
-`--auto-work` requires the official Taskmarket CLI and its configured wallet. It processes at most one task per run by default, and only when the existing hybrid ranking recommends it with a score of at least 70. It skips Pitch, Benchmark, and Auction tasks; Claim tasks with a required stake; tasks with evaluators, hooks, or unmet worker requirements; tasks due within two hours; and claim/submission actions marked as paid. Set `--max-auto-tasks` to allow more than one qualifying task per run. Bounty tasks do not have a claim step; Taskmarket lets workers submit directly.
+`--auto-work` requires the official Taskmarket CLI and its configured wallet. It processes at most one task per cycle by default, and only when the existing hybrid ranking recommends it with a score of at least 70. It skips Pitch, Benchmark, and Auction tasks; Claim tasks with a required stake; tasks with evaluators, hooks, or unmet worker requirements; tasks due within two hours; and claim/submission actions marked as paid. Set `--max-auto-tasks` to allow more than one qualifying task per cycle. Bounty tasks do not have a claim step; Taskmarket lets workers submit directly.
 
 ## Wallet payouts
 
