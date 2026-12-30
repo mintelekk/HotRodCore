@@ -25,6 +25,8 @@ Approval authorizes HotRodCore to work on the saved task locally; it does not ac
 
 Each history item includes its attempt status, tool logs, verification result, and generated answer. Failed tasks can be retried as a new attempt after the previous attempt is recorded.
 
+Failed execution attempts also add a note to [`MISSING_TOOLS_AND_LIBRARIES.md`](MISSING_TOOLS_AND_LIBRARIES.md) at the project root. The report records the task, failure evidence, and any tool, library, or service the analyzer can identify as missing. It leaves the candidate list empty when the evidence does not point to a concrete dependency. Review the report before asking Codex to add or install anything; failures can also come from answer quality, task limits, or transient services.
+
 To automatically evaluate current opportunities, claim or enter one qualifying task, run it, and submit its verified answer:
 
 ```bash
@@ -37,9 +39,11 @@ python main.py --auto-work --network base --limit 20 --minimum-reward 5
 python main.py --continuous --network base --limit 30 --minimum-reward 5 --poll-interval 900
 ```
 
-Each answer gets up to two revision attempts when verification identifies gaps. The agent submits only an answer that passes verification. Continuous mode keeps scanning after an empty cycle; it does not run as a background service.
+Each answer gets up to two revision attempts when verification identifies gaps. The agent submits only an answer that passes verification. Continuous mode keeps each task's first ranking in SQLite, ranks only newly discovered tasks, and reuses stored ratings for pending tasks. After a successful submission it immediately searches for new tasks; otherwise it waits for the next polling interval. It runs in the foreground until stopped with Ctrl+C.
 
-`--auto-work` requires the official Taskmarket CLI and its configured wallet. It processes at most one task per cycle by default, and only when the existing hybrid ranking recommends it with a score of at least 70. It skips Pitch, Benchmark, and Auction tasks; Claim tasks with a required stake; tasks with evaluators, hooks, or unmet worker requirements; tasks due within two hours; and claim/submission actions marked as paid. Set `--max-auto-tasks` to allow more than one qualifying task per cycle. Bounty tasks do not have a claim step; Taskmarket lets workers submit directly.
+`--auto-work` requires the official Taskmarket CLI and its configured wallet. It targets up to five successful submissions per cycle by default, scanning ranked tasks in score order until it fills that target or runs out of candidates. If an attempt is skipped, cannot be verified, or errors, it proceeds to the next ranked task. `--limit` controls how many new tasks are discovered and ranked, while continuous mode can also use stored ranked tasks. It does not filter on the ranker's recommendation or technical-fit result. Hooked tasks are supported when every hook is listed, fully described, version 2, and cannot alter payouts or take fees; Taskmarket's contracts and official CLI run the hooks during lifecycle actions. ERC-8004 registration requirements are checked and registered for free when needed; reputation requirements need five accepted jobs, and TAP requirements need owner enrollment/verification. Unknown or unmet worker requirements, unverified or unknown hooks, evaluators, tasks due within two hours, tasks that require a stake or payment, and unsupported task modes are skipped. Pitch, Benchmark, and Auction tasks are not automated. Set `--max-auto-tasks` to change the successful-submission target. Bounty tasks do not have a claim step; Taskmarket lets workers submit directly.
+
+To retry a task left `in_progress` after its worker stopped, first make sure no HotRodCore process is still running, then use `--retry-auto-task <TASK_ID>` with the task's actual network. This closes the stale local execution record, re-fetches the task, and rechecks live eligibility before attempting another answer and submission. It will not retry a task already marked submitted or completed.
 
 ## Wallet payouts
 
@@ -58,12 +62,11 @@ Set the exchange deposit address that matches the selected network and token. Th
 
 ## Research, images, and publishing
 
-HotRodCore includes tools for Brave web search, public source-page retrieval, OpenAI image generation/editing from a prompt or reference image URL, and platform-formatted content drafts. These network-backed services need their own API credentials. Brave Search and OpenAI image requests require `HOTRODCORE_ALLOW_PAID_APIS=1` as well as `BRAVE_SEARCH_API_KEY` and `OPENAI_API_KEY`; API usage may incur charges. Reference image URLs are sent to the OpenAI Images API for editing.
+HotRodCore includes tools for free DuckDuckGo web search, public source-page retrieval, OpenAI image generation/editing from a prompt or reference image URL, and platform-formatted content drafts. DuckDuckGo search requires no API key; its community client can be throttled or change if DuckDuckGo changes its search pages. OpenAI image requests require `HOTRODCORE_ALLOW_PAID_APIS=1` and `OPENAI_API_KEY` and may incur charges. Reference image URLs are sent to the OpenAI Images API for editing.
 
-DEV.to, X, and Bluesky publishing tools are available when their account credentials are configured. The tool saves a local draft by default. A task must explicitly request publication, and `HOTRODCORE_ALLOW_PUBLICATION=1` must be set before it can create a public post. Credentials are read from the process environment and must never be committed or pasted into chat:
+DEV.to, X, and Bluesky publishing tools are available when their account credentials are configured. The tool saves a local draft by default. A task must explicitly request publication, and `HOTRODCORE_ALLOW_PUBLICATION=1` must be set before it can create a public post. `main.py` loads `.env` at startup; fill in only the credentials for services you use. `.env` is ignored by Git and must never be committed or pasted into chat:
 
 ```bash
-export BRAVE_SEARCH_API_KEY="your-key"
 export OPENAI_API_KEY="your-key"
 export HOTRODCORE_ALLOW_PAID_APIS=1
 

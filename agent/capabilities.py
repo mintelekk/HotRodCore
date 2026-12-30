@@ -63,7 +63,7 @@ class CapabilityRegistry:
                 "Python execution",
                 "HTTP requests",
                 "SQLite",
-                "Web search and source retrieval (Brave API key and paid API opt-in required)",
+                "Web search and source retrieval (free DuckDuckGo search; no key required)",
                 "Original image generation and reference-image editing (OpenAI API key and paid API opt-in required)",
                 "Platform-formatted content drafts",
                 "DEV.to, X, and Bluesky publishing (account credentials and publication opt-in required)",
@@ -72,14 +72,15 @@ class CapabilityRegistry:
             integrations=[
                 "Taskmarket discovery API and official CLI for worker actions",
                 "Ollama API",
-                "Brave Search API (conditional on configuration)",
+                "DuckDuckGo search (no API key; may be throttled)",
                 "OpenAI Images API (conditional on configuration)",
                 "Forem/DEV.to, X API, and Bluesky AT Protocol (conditional on configuration)",
             ],
 
             limitations=[
                 "Automatic Taskmarket execution supports Bounty and unstaked Claim tasks",
-                "Automatic execution skips paid actions, task hooks, and evaluators",
+                "Worker identity gates support ERC-8004 registration, Taskmarket reputation checks, and TAP verification checks; reputation requires five accepted jobs and TAP enrolment requires owner verification",
+                "Automatic execution supports verified payout-neutral Task Hook V2 hooks; it skips unknown or payout-changing hooks, paid actions, and evaluators",
                 "Marketplace deliverables are limited to verified text answers",
                 "Medium publications are generated as local drafts; its API does not support new integrations and prohibits automated generated posts",
                 "Paid web and image calls require HOTRODCORE_ALLOW_PAID_APIS=1",

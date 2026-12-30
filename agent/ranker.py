@@ -21,7 +21,7 @@ class OpportunityRanker:
         self,
         python_weight=0.20,
         llm_weight=0.80,
-        recommendation_threshold=70,
+        recommendation_threshold=0,
     ):
         if not 0 <= python_weight <= 1:
             raise ValueError("Invalid Python weight")

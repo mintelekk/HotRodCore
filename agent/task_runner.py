@@ -1,5 +1,7 @@
 """Run approved marketplace tasks with durable execution history."""
 
+from agent.capability_gap_reporter import CapabilityGapReporter
+
 
 class PersistentTaskRunner:
     """Connect a ToolAgent run to TaskDatabase records.
@@ -12,6 +14,14 @@ class PersistentTaskRunner:
     def __init__(self, agent, database):
         self.agent = agent
         self.database = database
+        self.capability_gap_reporter = CapabilityGapReporter(
+            llm=getattr(agent, "llm", None),
+            available_tools=(
+                agent.registry.list_tools()
+                if getattr(agent, "registry", None) is not None
+                else []
+            ),
+        )
 
     async def run(self, platform, task_id):
         task = self.database.get_task(platform, task_id)
@@ -60,6 +70,17 @@ class PersistentTaskRunner:
                 result={"answer": result.answer},
                 error=result.error,
             )
+            if not result.success:
+                try:
+                    await self.capability_gap_reporter.record_failure(
+                        task=task,
+                        error=result.error,
+                        tool_calls=result.tool_calls,
+                        verification=result.verification,
+                    )
+                except Exception:
+                    # A reporting issue must not hide or change the task result.
+                    pass
             return result
         except Exception as exc:
             # Preserve the failure for recovery after a crash or tool error.
@@ -71,6 +92,13 @@ class PersistentTaskRunner:
                 )
             except ValueError:
                 # The attempt may already have been finalized above.
+                pass
+            try:
+                await self.capability_gap_reporter.record_failure(
+                    task=task,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:
                 pass
             raise
 

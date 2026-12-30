@@ -70,6 +70,18 @@ class TaskmarketCLI:
     def task_detail(self, task_id):
         return self._run("task", "get", task_id)
 
+    def identity_status(self):
+        return self._run("identity", "status")
+
+    def identity_register(self):
+        return self._run("identity", "register")
+
+    def stats(self):
+        return self._run("stats")
+
+    def tap_status(self):
+        return self._run("tap", "show")
+
     def claim_task(self, task_id):
         return self._run("task", "claim", task_id)
 

@@ -380,6 +380,42 @@ class TaskDatabase:
                         )
                     """, (now, execution_id))
 
+    def recover_interrupted_execution(self, platform, task_id):
+        """Close a locally running attempt when an operator explicitly retries it."""
+        now = self.now()
+        with closing(self.connect()) as connection:
+            with connection:
+                task = connection.execute("""
+                    SELECT id, status FROM tasks
+                    WHERE platform = ? AND task_id = ?
+                """, (platform, task_id)).fetchone()
+                if task is None:
+                    raise ValueError(f"Task not found: {platform}/{task_id}")
+                if task["status"] in ("submitted", "completed"):
+                    raise ValueError(
+                        f"Cannot retry a {task['status']} task: {platform}/{task_id}"
+                    )
+
+                active = connection.execute("""
+                    SELECT id FROM task_executions
+                    WHERE task_row_id = ? AND status = 'running'
+                    ORDER BY attempt_number DESC LIMIT 1
+                """, (task["id"],)).fetchone()
+                if active is not None:
+                    connection.execute("""
+                        UPDATE task_executions
+                        SET status = 'failed', finished_at = ?,
+                            error = 'Attempt explicitly closed for operator retry.'
+                        WHERE id = ? AND status = 'running'
+                    """, (now, active["id"]))
+
+                if task["status"] == "in_progress":
+                    connection.execute("""
+                        UPDATE tasks SET status = 'failed', updated_at = ?
+                        WHERE id = ?
+                    """, (now, task["id"]))
+                return active is not None or task["status"] == "in_progress"
+
     def record_tool_log(
         self, execution_id, tool_name, input_data=None, output=None,
         succeeded=True, error=None, duration_ms=None,
@@ -510,6 +546,21 @@ class TaskDatabase:
                 execution["deliverables"] = [dict(item) for item in items]
                 executions.append(execution)
         return executions
+
+    def list_task_ids_with_executions(self, platform=None):
+        """Return task IDs that already have at least one execution attempt."""
+        query = """
+            SELECT DISTINCT t.task_id
+            FROM task_executions e
+            JOIN tasks t ON t.id = e.task_row_id
+        """
+        parameters = ()
+        if platform is not None:
+            query += " WHERE t.platform = ?"
+            parameters = (platform,)
+        with closing(self.connect()) as connection:
+            rows = connection.execute(query, parameters).fetchall()
+        return {row["task_id"] for row in rows}
 
     @staticmethod
     def _serialize(value):

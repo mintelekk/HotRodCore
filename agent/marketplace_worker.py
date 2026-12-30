@@ -18,9 +18,9 @@ NETWORK_CHAIN_IDS = {
 class MarketplaceWorker:
     """Claim eligible work, execute it, and submit a verified artifact.
 
-    This first automatic path accepts Bounty and unstaked Claim tasks only.
-    It skips paid entry actions, tasks with hooks/evaluators, unsupported task
-    modes, and tasks without a fresh worker action in Taskmarket's task detail.
+    This automatic path accepts Bounty and unstaked Claim tasks only. It
+    supports verified payout-neutral Task Hook V2 hooks, while skipping paid
+    entry actions, evaluators, unsupported modes, and stale worker actions.
     """
 
     def __init__(self, marketplace_cli, task_runner, database, output_dir):
@@ -28,6 +28,12 @@ class MarketplaceWorker:
         self.task_runner = task_runner
         self.database = database
         self.output_dir = Path(output_dir)
+
+    SUPPORTED_IDENTITY_REQUIREMENTS = {
+        "erc8004:identity:registered",
+        "erc8004:reputation:reputable",
+    }
+    SUPPORTED_VERIFIED_REQUIREMENTS = {"tap:identity:verified"}
 
     async def complete(self, task_id, minimum_reward=5):
         if not re.fullmatch(r"0x[0-9a-fA-F]{64}", task_id):
@@ -141,12 +147,14 @@ class MarketplaceWorker:
             return "unsupported_task_mode"
         if detail.get("mode") == "claim" and detail.get("stakeRequired"):
             return "claim_requires_stake"
-        if detail.get("hooks"):
-            return "task_has_hooks"
+        hook_error = MarketplaceWorker._hook_eligibility_error(detail)
+        if hook_error:
+            return hook_error
         if detail.get("evaluator"):
             return "task_has_evaluator"
-        if detail.get("identity") or detail.get("verifiedBy"):
-            return "task_has_unmet_or_unsupported_worker_requirements"
+        requirement_error = self._worker_requirement_error(detail)
+        if requirement_error:
+            return requirement_error
         try:
             reward = int(detail.get("reward", "0")) / 1_000_000
         except (TypeError, ValueError):
@@ -163,6 +171,131 @@ class MarketplaceWorker:
                 return "invalid_task_deadline"
             if deadline <= datetime.now(timezone.utc) + timedelta(hours=2):
                 return "deadline_too_close"
+        return None
+
+    def _worker_requirement_error(self, detail):
+        """Check recognized Taskmarket identity and TAP requirements safely."""
+        identity_requirements = detail.get("identity") or []
+        verified_requirements = detail.get("verifiedBy") or []
+        if not isinstance(identity_requirements, list):
+            return "invalid_worker_identity_requirements"
+        if not isinstance(verified_requirements, list):
+            return "invalid_worker_verification_requirements"
+        if not all(isinstance(value, str) for value in identity_requirements):
+            return "invalid_worker_identity_requirements"
+        if not all(isinstance(value, str) for value in verified_requirements):
+            return "invalid_worker_verification_requirements"
+        if not set(identity_requirements).issubset(
+            self.SUPPORTED_IDENTITY_REQUIREMENTS
+        ):
+            return "unsupported_worker_identity_requirement"
+        if not set(verified_requirements).issubset(
+            self.SUPPORTED_VERIFIED_REQUIREMENTS
+        ):
+            return "unsupported_worker_verification_requirement"
+
+        if identity_requirements:
+            identity_met = False
+            if "erc8004:identity:registered" in identity_requirements:
+                try:
+                    status = self.marketplace_cli.identity_status()
+                    if status.get("registered") is not True:
+                        # Taskmarket sponsors this registration; no wallet
+                        # payment or gas is required.
+                        status = self.marketplace_cli.identity_register()
+                    identity_met = (
+                        status.get("registered") is True
+                        or bool(status.get("agentId"))
+                    )
+                except Exception:
+                    return "worker_identity_status_unavailable"
+
+            if (
+                not identity_met
+                and "erc8004:reputation:reputable" in identity_requirements
+            ):
+                try:
+                    reputation = (self.marketplace_cli.stats().get("reputation")
+                                  or {})
+                    identity_met = reputation.get("reputable") is True
+                except Exception:
+                    return "worker_reputation_status_unavailable"
+
+            if not identity_met:
+                return "worker_identity_or_reputation_requirement_not_met"
+
+        if verified_requirements:
+            try:
+                tap = self.marketplace_cli.tap_status()
+                status = tap.get("status") or {}
+                if (
+                    tap.get("configured") is not True
+                    or status.get("resolves") is not True
+                    or status.get("matches") is not True
+                ):
+                    return "tap_verification_required"
+            except Exception:
+                return "tap_verification_status_unavailable"
+
+        return None
+
+    @staticmethod
+    def _hook_eligibility_error(detail):
+        """Allow only verified hooks with known, payout-neutral behavior.
+
+        Taskmarket executes hooks on-chain during lifecycle actions. HotRodCore
+        does not invoke hook code directly; the official CLI and contract do.
+        """
+        hooks = detail.get("hooks")
+        if hooks is None:
+            return None
+        if not isinstance(hooks, list):
+            return "invalid_task_hooks"
+        if not hooks:
+            return None
+        if not all(
+            isinstance(address, str) and address.startswith("0x")
+            for address in hooks
+        ):
+            return "invalid_task_hooks"
+
+        unverified = detail.get("unverifiedHooks")
+        if not isinstance(unverified, list):
+            return "hook_verification_unavailable"
+        if unverified:
+            return "task_has_unverified_hooks"
+
+        visibility = detail.get("workerVisibility")
+        if not isinstance(visibility, dict):
+            return "hook_capabilities_unavailable"
+        if visibility.get("payoutCanBeReduced") is not False:
+            return "hook_payout_behavior_unknown_or_transforming"
+
+        hook_details = visibility.get("hooks")
+        if not isinstance(hook_details, list) or len(hook_details) != len(hooks):
+            return "hook_capabilities_unavailable"
+        attached_addresses = {address.lower() for address in hooks}
+        described_addresses = set()
+        for hook in hook_details:
+            if not isinstance(hook, dict):
+                return "hook_capabilities_unavailable"
+            address = hook.get("address")
+            if not isinstance(address, str):
+                return "hook_capabilities_unavailable"
+            described_addresses.add(address.lower())
+            if hook.get("listed") is not True:
+                return "task_has_unverified_hooks"
+            if hook.get("hookVersion") != 2:
+                return "unsupported_task_hook_version"
+            if hook.get("transforming") is not False:
+                return "hook_payout_behavior_unknown_or_transforming"
+            if hook.get("canReducePayout") is not False:
+                return "hook_payout_behavior_unknown_or_transforming"
+            if hook.get("canTakeFee") is not False:
+                return "hook_fee_behavior_unknown_or_enabled"
+
+        if attached_addresses != described_addresses:
+            return "hook_capabilities_mismatch"
         return None
 
     @staticmethod

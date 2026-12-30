@@ -1,3 +1,7 @@
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from agent.capabilities import CapabilityRegistry
 import argparse
 import asyncio
@@ -142,10 +146,16 @@ class DeveloperOrchestrator:
             # Preserve the Python evaluation even if Qwen fails.
             return None
 
-    async def run(self, limit=5):
+    async def run(self, limit=5, exclude_task_ids=None):
         """Execute the complete discovery and evaluation workflow."""
 
         tasks = await self.discover_tasks(limit)
+        excluded_task_ids = set(exclude_task_ids or ())
+        if excluded_task_ids:
+            tasks = [
+                task for task in tasks
+                if task.task_id not in excluded_task_ids
+            ]
 
         fresh_rankings = {}
 
@@ -360,6 +370,11 @@ async def main():
         help="Show saved execution attempts, logs, checks, and deliverables",
     )
     task_actions.add_argument(
+        "--retry-auto-task",
+        metavar="TASK_ID",
+        help="Close a stale local attempt and retry one Taskmarket task",
+    )
+    task_actions.add_argument(
         "--auto-work",
         action="store_true",
         help="Find and complete up to --max-auto-tasks qualifying Taskmarket jobs",
@@ -384,8 +399,8 @@ async def main():
     parser.add_argument(
         "--max-auto-tasks",
         type=int,
-        default=1,
-        help="Maximum jobs to claim and submit in one --auto-work run",
+        default=5,
+        help="Maximum jobs to claim and submit in one --auto-work run (default: 5)",
     )
     parser.add_argument(
         "--poll-interval",
@@ -431,6 +446,7 @@ async def main():
         args.approve_task,
         args.execute_task,
         args.task_history,
+        args.retry_auto_task,
     )):
         parser.error("--continuous can only be combined with --auto-work")
 
@@ -444,6 +460,7 @@ async def main():
         args.approve_task,
         args.execute_task,
         args.task_history,
+        args.retry_auto_task,
         args.auto_work,
         args.continuous,
     ))
@@ -453,6 +470,8 @@ async def main():
         parser.error("Wallet actions require --network")
     if args.auto_work and not args.network:
         parser.error("--auto-work requires --network")
+    if args.retry_auto_task and not args.network:
+        parser.error("--retry-auto-task requires --network")
 
     try:
         if wallet_action_requested:
@@ -474,6 +493,32 @@ async def main():
             print(json.dumps(data, indent=2))
             return
 
+        if args.retry_auto_task:
+            database = TaskDatabase()
+            recovered = database.recover_interrupted_execution(
+                "Taskmarket", args.retry_auto_task
+            )
+            if recovered:
+                logger.warning(
+                    "Closed stale local attempt for task %s before retry",
+                    args.retry_auto_task,
+                )
+            registry = build_tool_registry()
+            agent = ToolAgent(LocalLLM(), registry)
+            runner = PersistentTaskRunner(agent, database)
+            worker = MarketplaceWorker(
+                marketplace_cli=TaskmarketCLI(args.network),
+                task_runner=runner,
+                database=database,
+                output_dir="deliverables",
+            )
+            outcome = await worker.complete(
+                args.retry_auto_task,
+                minimum_reward=args.minimum_reward,
+            )
+            print(json.dumps(outcome, indent=2, default=str))
+            return
+
         if args.auto_work or args.continuous:
             orchestrator = DeveloperOrchestrator(network=args.network)
             registry = build_tool_registry()
@@ -492,31 +537,97 @@ async def main():
                     cycle += 1
                     logger.info("Starting auto-work cycle %s", cycle)
                     try:
-                        candidates = await orchestrator.run(args.limit)
+                        stored_tasks = (
+                            database.list_tasks()
+                            if args.continuous else []
+                        )
+                        previously_ranked_ids = {
+                            task["task_id"] for task in stored_tasks
+                            if task["platform"] == "Taskmarket"
+                            and (
+                                task.get("evaluated_at") is not None
+                                or task.get("combined_score") is not None
+                            )
+                        }
+                        attempted_task_ids = (
+                            database.list_task_ids_with_executions("Taskmarket")
+                            if args.continuous else set()
+                        )
+                        candidates = await orchestrator.run(
+                            args.limit,
+                            exclude_task_ids=previously_ranked_ids,
+                        )
+                        if args.continuous:
+                            candidates.extend(
+                                task for task in stored_tasks
+                                if task["platform"] == "Taskmarket"
+                                and (
+                                    task.get("combined_score") is not None
+                                    or task.get("score") is not None
+                                )
+                                and task["task_id"] not in attempted_task_ids
+                                and task.get("status") not in (
+                                    "in_progress", "submitted", "completed",
+                                )
+                            )
                         candidates = [
                             task for task in candidates
-                            if task.get("recommended")
-                            and task.get("technical_fit")
-                            and task.get("combined_score", 0) >= 70
+                            if (
+                                task.get("combined_score") is not None
+                                or task.get("score") is not None
+                            )
                             and task.get("reward") is not None
                             and float(task["reward"]) >= args.minimum_reward
                         ]
                         candidates.sort(
-                            key=lambda task: task.get("combined_score") or 0,
+                            key=lambda task: (
+                                task.get("combined_score")
+                                if task.get("combined_score") is not None
+                                else task.get("score") or 0
+                            ),
                             reverse=True,
                         )
-                        candidates = candidates[:args.max_auto_tasks]
                         outcomes = []
+                        submitted_count = 0
+                        seen_task_ids = set()
                         for task in candidates:
-                            outcomes.append(await worker.complete(
-                                task["task_id"],
-                                minimum_reward=args.minimum_reward,
-                            ))
+                            task_id = task["task_id"]
+                            if task_id in seen_task_ids:
+                                continue
+                            seen_task_ids.add(task_id)
+                            if submitted_count >= args.max_auto_tasks:
+                                break
+                            try:
+                                outcome = await worker.complete(
+                                    task_id,
+                                    minimum_reward=args.minimum_reward,
+                                )
+                            except Exception as error:
+                                logger.exception(
+                                    "Auto-work failed for task %s; trying the next ranked task",
+                                    task_id,
+                                )
+                                outcome = {
+                                    "taskId": task_id,
+                                    "status": "error",
+                                    "reason": str(error),
+                                }
+                            outcomes.append(outcome)
+                            if outcome.get("status") == "submitted":
+                                submitted_count += 1
                         print(json.dumps({
                             "cycle": cycle,
                             "status": "processed" if outcomes else "no_eligible_tasks",
                             "outcomes": outcomes,
                         }, indent=2, default=str), flush=True)
+                        if args.continuous and any(
+                            outcome.get("status") == "submitted"
+                            for outcome in outcomes
+                        ):
+                            logger.info(
+                                "Task submitted; immediately searching for new tasks"
+                            )
+                            continue
                     except Exception:
                         logger.exception("Auto-work cycle %s failed", cycle)
                     if not args.continuous:

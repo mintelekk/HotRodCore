@@ -298,35 +298,24 @@ Do not include Markdown code fences or additional commentary.
 
     @staticmethod
     def _parse_response(content: str) -> dict:
-        """Extract and validate a JSON decision from the LLM response."""
-        print("\n--- RAW LLM RESPONSE ---")
-        print(repr(content))
-        print("--- END RAW RESPONSE ---\n")
+        """Extract the first JSON decision from the LLM response.
+
+        Some local models append additional tool-call objects or commentary
+        despite being asked for one object. The agent executes one decision,
+        then asks the model again with the new tool result in its history.
+        """
         content = content.strip()
-        if content.startswith("```"):
-            lines = content.splitlines()
+        decoder = json.JSONDecoder()
+        start = content.find("{")
+        while start != -1:
+            try:
+                decision, _ = decoder.raw_decode(content, start)
+            except json.JSONDecodeError:
+                start = content.find("{", start + 1)
+                continue
+            if isinstance(decision, dict):
+                return decision
+            start = content.find("{", start + 1)
 
-            if lines[-1].strip() == "```":
-                lines = lines[1:-1]
-
-            content = "\n".join(lines)
-
-            if content.startswith("json"):
-                content = content[4:].strip()
-
-        try:
-            decision = json.loads(content)
-        except json.JSONDecodeError:
-            start = content.find("{")
-            end = content.rfind("}")
-
-            if start == -1 or end == -1 or end <= start:
-                raise ValueError("LLM did not return valid JSON.")
-
-            decision = json.loads(content[start:end + 1])
-
-        if not isinstance(decision, dict):
-            raise ValueError("LLM response must be a JSON object.")
-
-        return decision
+        raise ValueError("LLM did not return a valid JSON decision object.")
 
